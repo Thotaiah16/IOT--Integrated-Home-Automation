@@ -1,0 +1,56 @@
+`timescale 1ns/1ps
+// Testbench for top-level light_controller
+// - verifies auto-mode behavior (ldr + ir -> leds)
+// - verifies manual-mode behavior (manual_on drives leds when auto_mode==0)
+
+module tb_light_controller;
+
+    reg ldr_dark;
+    reg ir_detect;
+    reg auto_mode;
+    reg manual_on;
+    wire [4:0] led; // must match LED_WIDTH used in top (default 5)
+
+    // instantiate the DUT (top-level)
+    light_controller #(
+        .LED_WIDTH(5)
+    ) dut (
+        .ldr_dark(ldr_dark),
+        .ir_detect(ir_detect),
+        .auto_mode(auto_mode),
+        .manual_on(manual_on),
+        .led(led)
+    );
+
+    initial begin
+        $display("Starting testbench...");
+        $display("Auto-mode tests (auto_mode=1):");
+        auto_mode = 1; manual_on = 0;
+
+        // Test all 4 input combinations for auto behavior
+        ldr_dark = 0; ir_detect = 0; #10;
+        $display("ldr=%b ir=%b auto=%b manual=%b -> led=%b", ldr_dark, ir_detect, auto_mode, manual_on, led);
+
+        ldr_dark = 0; ir_detect = 1; #10;
+        $display("ldr=%b ir=%b auto=%b manual=%b -> led=%b", ldr_dark, ir_detect, auto_mode, manual_on, led);
+
+        ldr_dark = 1; ir_detect = 0; #10;
+        $display("ldr=%b ir=%b auto=%b manual=%b -> led=%b", ldr_dark, ir_detect, auto_mode, manual_on, led);
+
+        ldr_dark = 1; ir_detect = 1; #10;
+        $display("ldr=%b ir=%b auto=%b manual=%b -> led=%b", ldr_dark, ir_detect, auto_mode, manual_on, led);
+
+        $display("Manual-mode tests (auto_mode=0):");
+        // manual off
+        auto_mode = 0; manual_on = 0; ldr_dark = 1; ir_detect = 0; #10;
+        $display("ldr=%b ir=%b auto=%b manual=%b -> led=%b", ldr_dark, ir_detect, auto_mode, manual_on, led);
+
+        // manual on
+        auto_mode = 0; manual_on = 1; ldr_dark = 0; ir_detect = 0; #10;
+        $display("ldr=%b ir=%b auto=%b manual=%b -> led=%b", ldr_dark, ir_detect, auto_mode, manual_on, led);
+
+        $display("Testbench completed.");
+        $finish;
+    end
+
+endmodule

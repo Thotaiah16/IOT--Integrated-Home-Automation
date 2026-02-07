@@ -1,0 +1,45 @@
+`timescale 1ns/1ps
+
+module light_controller_core #(
+    parameter IR_ACTIVE_LOW = 0
+)(
+    input  wire ldr_dark,
+    input  wire ir_detect,
+    output wire lamp_on
+);
+
+   
+    assign lamp_on = ldr_dark & ~ir_detect;
+
+endmodule
+
+
+
+module light_controller #(
+    parameter LED_WIDTH = 5
+)(
+    input  wire ldr_dark,
+    input  wire ir_detect,
+    input  wire auto_mode,
+    input  wire manual_on,
+    output wire [LED_WIDTH-1:0] led
+);
+
+   
+    wire lamp_on_auto;
+    light_controller_core #(
+        .IR_ACTIVE_LOW(0)
+    ) core_inst (
+        .ldr_dark(ldr_dark),
+        .ir_detect(ir_detect),
+        .lamp_on(lamp_on_auto)
+    );
+
+   
+    wire lamp_on_final;
+    assign lamp_on_final = (auto_mode) ? lamp_on_auto : manual_on;
+
+    
+    assign led = {LED_WIDTH{lamp_on_final}};
+
+endmodule

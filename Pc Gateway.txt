@@ -1,0 +1,235 @@
+`timescale 1ns/1ps
+// pc_gateway_mode_7seg_top.v (modified to include 2-digit 7-seg driver)
+// Left digit  = ldr_dark (0 or 1)
+// Right digit = ir_detect (0 or 1)
+
+module pc_gateway_mode_7seg_top #(
+    parameter integer CLOCK_FREQ = 100_000_000,
+    parameter integer BAUD       = 115200,
+    parameter integer LED_WIDTH  = 5,        // must match your light_controller
+    parameter integer HEARTBEAT_MS = 1000,   // heartbeat interval
+    // Seven-seg polarity: set to 1 for active-low segments/anodes (common on Basys3)
+    parameter SEG_ACTIVE_LOW = 0,
+    parameter AN_ACTIVE_LOW  = 1
+)(
+    input  wire clk,          // W5
+    input  wire rstn,         // W19 (active-low)
+    input  wire ldr_dark,     // P18  (left digit)
+    input  wire ir_detect,    // B16  (right digit)
+    input  wire auto_mode,    // V16
+    input  wire manual_on,    // V17
+    output wire [LED_WIDTH-1:0] led, // leds U16,E19,U19,V19,W18
+    output wire uart_tx,      // A18 (FTDI)
+    output wire [6:0] seg,    // seven-seg segments (seg[6]=a ... seg[0]=g)
+    output wire dp,           // decimal point
+    output wire [3:0] an      // anodes/digit enables
+);
+
+    // ------------------------------------------------------------------------
+    // light controller (user RTL) - must exist in project
+    // ------------------------------------------------------------------------
+    light_controller #(.LED_WIDTH(LED_WIDTH)) lc_inst (
+        .ldr_dark(ldr_dark),
+        .ir_detect(ir_detect),
+        .auto_mode(auto_mode),
+        .manual_on(manual_on),
+        .led(led)
+    );
+
+    wire lamp = led[0];
+
+    // ------------------------------------------------------------------------
+    // uart_tx instance (user RTL) - must exist in project
+    // ------------------------------------------------------------------------
+    reg  tx_start;
+    reg  [7:0] tx_byte;
+    wire tx_busy;
+
+    uart_tx #(
+        .CLOCK_FREQ(CLOCK_FREQ),
+        .BAUD(BAUD)
+    ) uart_inst (
+        .clk(clk),
+        .rstn(rstn),
+        .tx_start(tx_start),
+        .tx_byte(tx_byte),
+        .tx_busy(tx_busy),
+        .tx_serial(uart_tx)
+    );
+
+    // ------------------------------------------------------------------------
+    // Message send logic (heartbeat + change). Keeps continuous readings.
+    // ------------------------------------------------------------------------
+    localparam integer HB_TICKS = (CLOCK_FREQ/1000) * HEARTBEAT_MS;
+
+    reg [31:0] hb_cnt;
+    reg prev_lamp;
+    reg prev_mode;
+
+    reg [7:0] msg_buf [0:63];
+    integer msg_len;
+    integer msg_idx;
+    reg sending;
+    reg pending_send;
+    integer tmp_i;
+
+    task build_message;
+        input mode_bit;
+        input lamp_bit;
+        integer li;
+        begin
+            li = 0;
+            msg_buf[li] = "M"; li = li + 1;
+            msg_buf[li] = "O"; li = li + 1;
+            msg_buf[li] = "D"; li = li + 1;
+            msg_buf[li] = "E"; li = li + 1;
+            msg_buf[li] = ":"; li = li + 1;
+            if (mode_bit) begin
+                msg_buf[li] = "A"; li = li + 1;
+                msg_buf[li] = "U"; li = li + 1;
+                msg_buf[li] = "T"; li = li + 1;
+                msg_buf[li] = "O"; li = li + 1;
+            end else begin
+                msg_buf[li] = "M"; li = li + 1;
+                msg_buf[li] = "A"; li = li + 1;
+                msg_buf[li] = "N"; li = li + 1;
+            end
+            msg_buf[li] = " "; li = li + 1;
+            msg_buf[li] = "L"; li = li + 1;
+            msg_buf[li] = "A"; li = li + 1;
+            msg_buf[li] = "M"; li = li + 1;
+            msg_buf[li] = "P"; li = li + 1;
+            msg_buf[li] = ":"; li = li + 1;
+            if (lamp_bit) begin
+                msg_buf[li] = "O"; li = li + 1;
+                msg_buf[li] = "N"; li = li + 1;
+            end else begin
+                msg_buf[li] = "O"; li = li + 1;
+                msg_buf[li] = "F"; li = li + 1;
+                msg_buf[li] = "F"; li = li + 1;
+            end
+            msg_buf[li] = 8'h0D; li = li + 1; // CR
+            msg_buf[li] = 8'h0A; li = li + 1; // LF
+            msg_len = li;
+        end
+    endtask
+
+    always @(posedge clk or negedge rstn) begin
+        if (!rstn) begin
+            hb_cnt <= 32'd0;
+            prev_lamp <= 1'b0;
+            prev_mode <= 1'b0;
+            tx_start <= 1'b0;
+            tx_byte <= 8'd0;
+            msg_len <= 0;
+            msg_idx <= 0;
+            sending <= 1'b0;
+            pending_send <= 1'b0;
+        end else begin
+            if (hb_cnt + 1 >= HB_TICKS) hb_cnt <= 32'd0; else hb_cnt <= hb_cnt + 1;
+
+            if ((lamp != prev_lamp) || (auto_mode != prev_mode) || (hb_cnt == 0)) begin
+                if (!sending && !tx_busy) begin
+                    build_message(auto_mode, lamp);
+                    msg_idx <= 0;
+                    sending <= 1'b1;
+                    pending_send <= 1'b0;
+                    prev_lamp <= lamp;
+                    prev_mode <= auto_mode;
+                end else begin
+                    pending_send <= 1'b1;
+                    prev_lamp <= lamp;
+                    prev_mode <= auto_mode;
+                end
+            end
+
+            if (sending) begin
+                if (!tx_busy && !tx_start) begin
+                    if (msg_idx < msg_len) begin
+                        tx_byte <= msg_buf[msg_idx];
+                        tx_start <= 1'b1;
+                        msg_idx <= msg_idx + 1;
+                    end else begin
+                        sending <= 1'b0;
+                        tx_start <= 1'b0;
+                        if (pending_send && !tx_busy) begin
+                            build_message(prev_mode, prev_lamp);
+                            msg_idx <= 0;
+                            sending <= 1'b1;
+                            pending_send <= 1'b0;
+                        end
+                    end
+                end else begin
+                    tx_start <= 1'b0;
+                end
+            end else begin
+                if (pending_send && !tx_busy) begin
+                    build_message(prev_mode, prev_lamp);
+                    msg_idx <= 0;
+                    sending <= 1'b1;
+                    pending_send <= 1'b0;
+                end else begin
+                    tx_start <= 1'b0;
+                end
+            end
+        end
+    end
+
+    // ------------------------------------------------------------------------
+    // Simple 2-digit multiplexed seven-seg driver
+    // - left digit shows ldr_dark (0 or 1)
+    // - right digit shows ir_detect (0 or 1)
+    // - seg[6]=a ... seg[0]=g
+    // - dp is turned off
+    // - SEG_ACTIVE_LOW / AN_ACTIVE_LOW parameters let you adapt to board
+    // ------------------------------------------------------------------------
+
+    // refresh via an MSB of a free-running counter (approx 1-2kHz digit rate)
+    reg [15:0] refresh_cnt;
+    always @(posedge clk or negedge rstn) begin
+        if (!rstn) refresh_cnt <= 16'd0;
+        else refresh_cnt <= refresh_cnt + 1'b1;
+    end
+
+    wire sel = refresh_cnt[15]; // toggles ~1.5kHz on 100MHz clock; adjust if needed
+
+    // choose which digit to display this cycle:
+    // sel = 0 -> show right digit (ir_detect)
+    // sel = 1 -> show left digit  (ldr_dark)
+    reg [6:0] seg_pattern;
+    reg [3:0] an_drive;
+
+    always @(*) begin
+        // default: both off
+        seg_pattern = 7'b0000000;
+        an_drive = 4'b1111;
+
+        if (sel == 0) begin
+            // right digit = ir_detect (0 or 1)
+            case (ir_detect)
+                1'b0: seg_pattern = 7'b1111110; // "0" -> a,b,c,d,e,f ON, g OFF (a..g = seg[6]..seg[0])
+                1'b1: seg_pattern = 7'b0110000; // "1" -> b,c ON
+            endcase
+            // enable the rightmost digit. Adjust if your wiring uses different an order.
+            // Here we assume an[0] is rightmost digit and active-low if AN_ACTIVE_LOW==1.
+            an_drive = 4'b1110; // only digit 0 enabled (if active-low it means an[0]=0)
+        end else begin
+            // left digit = ldr_dark (0 or 1)
+            case (ldr_dark)
+                1'b0: seg_pattern = 7'b1111110; // "0"
+                1'b1: seg_pattern = 7'b0110000; // "1"
+            endcase
+            // enable the next digit left - adjust to match your board wiring.
+            an_drive = 4'b1101; // enable digit 1 (example). Change if your left digit maps to different AN.
+        end
+    end
+
+    // apply polarity settings
+    wire [6:0] seg_out = (SEG_ACTIVE_LOW) ? ~seg_pattern : seg_pattern;
+    wire [3:0] an_out  = (AN_ACTIVE_LOW)  ? an_drive      : ~an_drive;
+
+    assign seg = seg_out;
+    assign dp  = (SEG_ACTIVE_LOW) ? 1'b1 : 1'b0; // dp off (high if active-low)
+    assign an  = an_out;
+
+endmodule
