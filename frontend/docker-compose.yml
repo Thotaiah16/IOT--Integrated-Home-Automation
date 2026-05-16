@@ -1,0 +1,11 @@
+version: '3.8'
+services:
+  mosquitto:
+    build:
+      context: .
+      dockerfile: Dockerfile.mosquitto
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    # No bind-mount of the single config file to avoid Windows chown/read-only issues.
+    # The config is baked into the image via the Dockerfile.

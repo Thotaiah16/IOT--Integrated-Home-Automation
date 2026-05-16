@@ -1,0 +1,8 @@
+FROM eclipse-mosquitto:2.0
+
+# Copy the provided mosquitto.conf into the container image so we avoid
+# bind-mount permission issues on Windows hosts.
+COPY mosquitto.conf /mosquitto/config/mosquitto.conf
+
+# Expose standard MQTT and WebSocket ports (mapping is done in docker-compose)
+EXPOSE 1883 9001
